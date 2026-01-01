@@ -21,14 +21,18 @@ class AppState extends ChangeNotifier {
   int _currentTabIndex = 0;
   int get currentTabIndex => _currentTabIndex;
 
-  // --- [1-1] 잠금(보안) 관련 상태 (패턴 적용) ---
+  // [New] 최초 실행 여부 (온보딩용)
+  bool _isFirstRun = true;
+  bool get isFirstRun => _isFirstRun;
+
+  // --- [1-1] 잠금(보안) 관련 상태 ---
   bool _useLock = false; // 잠금 사용 여부
   bool get useLock => _useLock;
 
   bool _useBio = false;  // 생체 인식 사용 여부
   bool get useBio => _useBio;
 
-  String? _lockPattern;  // 패턴 (숫자 문자열로 저장, 예: "0125")
+  String? _lockPattern;  // 패턴 (숫자 문자열)
   String? get lockPattern => _lockPattern;
 
   bool _isLocked = true; // 현재 잠김 상태
@@ -38,7 +42,7 @@ class AppState extends ChangeNotifier {
   String? _drawerImagePath; // 배경 이미지 경로
   String? get drawerImagePath => _drawerImagePath;
 
-  Color? _drawerColor; // (확장성) 기본 색상
+  Color? _drawerColor; // 기본 색상
   Color? get drawerColor => _drawerColor;
 
   // --- [2] 탭별 선택된 폴더 ID ---
@@ -95,7 +99,10 @@ class AppState extends ChangeNotifier {
     _themeMode = ThemeMode.values[prefs.getInt('theme_mode_v2') ?? 0];
     _weightStyle = WeightStyle.values[prefs.getInt('weight_style_v2') ?? 0];
 
-    // 잠금 설정 로드 (패턴 방식)
+    // [New] 최초 실행 체크
+    _isFirstRun = prefs.getBool('is_first_run_v1') ?? true;
+
+    // 잠금 설정 로드
     _useLock = prefs.getBool('use_lock') ?? false;
     _useBio = prefs.getBool('use_bio') ?? false;
     _lockPattern = prefs.getString('lock_pattern');
@@ -124,6 +131,14 @@ class AppState extends ChangeNotifier {
         ?? [MemoFolder(id: 'memo', name: 'General', items: [])];
 
     notifyListeners();
+  }
+
+  // [New] 온보딩 완료 처리
+  void completeOnboarding() async {
+    _isFirstRun = false;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('is_first_run_v1', false);
   }
 
   // --- [New] 잠금 관련 메서드 ---
@@ -200,6 +215,18 @@ class AppState extends ChangeNotifier {
     return PromptSet(name: n, categories: cats);
   }
 
+  // [New] 특정 프롬프트 셋에 태그 추가 (카테고리 생성 포함)
+  Future<void> addTagToPromptSet(PromptSet set, String category, Tag tag) async {
+    if (!set.categories.containsKey(category)) {
+      set.categories[category] = [];
+    }
+    // 중복 체크
+    if (!set.categories[category]!.any((t) => t.english == tag.english)) {
+      set.categories[category]!.add(tag);
+      await updatePromptSet(set, set); // 저장 트리거
+    }
+  }
+
   Future<void> updatePromptSet(PromptSet oldSet, PromptSet newSet) async {
     final index = _promptSets.indexOf(oldSet);
     if (index != -1) {
@@ -256,6 +283,12 @@ class AppState extends ChangeNotifier {
 
   void removeTagFromCurrent(PromptTag pt) {
     _currentTags.remove(pt);
+    notifyListeners();
+  }
+
+  // [New] 태그 가중치 업데이트 함수
+  void updateTagWeight(PromptTag pt, double newWeight) {
+    pt.weight = newWeight;
     notifyListeners();
   }
 
@@ -373,14 +406,23 @@ class AppState extends ChangeNotifier {
     _savePromptFolders();
   }
 
-  void saveCurrentPromptToFolder(SavedPromptFolder folder) {
+  // [Modified] 제목(title) 인자 추가 및 저장 로직 업데이트
+  void saveCurrentPromptToFolder(SavedPromptFolder folder, {String title = 'Untitled'}) {
     if (_currentTags.isEmpty) return;
     folder.items.insert(0, SavedPromptItem(
         id: DateTime.now().millisecondsSinceEpoch.toString(),
+        title: title,
         english: _currentTags.map((t) => t.getFormattedText(_weightStyle)).join(', '),
         korean: _currentTags.map((t) => t.tag.korean).join(', '),
         timestamp: DateTime.now().millisecondsSinceEpoch
     ));
+    _savePromptFolders();
+  }
+
+  // [New] 저장된 아이템 수정 (제목, 메모)
+  void updateSavedItem(SavedPromptItem item, String newTitle, String newReview) {
+    item.title = newTitle;
+    item.review = newReview;
     _savePromptFolders();
   }
 
@@ -460,6 +502,7 @@ class AppState extends ChangeNotifier {
     StringBuffer sb = StringBuffer();
     sb.writeln("--- Exported Prompts (${items.length}) ---");
     for (var item in items) {
+      sb.writeln("Title: ${item.title}");
       sb.writeln("Created: ${DateTime.fromMillisecondsSinceEpoch(item.timestamp).toString()}");
       sb.writeln("Prompt: ${item.english}");
       if(item.review.isNotEmpty) sb.writeln("Memo: ${item.review}");
